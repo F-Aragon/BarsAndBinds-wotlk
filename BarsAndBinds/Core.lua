@@ -1,25 +1,18 @@
 --[[
-	Bars & Binds
-	Merge of Action Bar Saver (Shadowed) and Key Bindings Profiler (zimeng).
-
-	Layout:
-	  Core.lua   - namespace, saved variables, callbacks, helpers
-	  Bars.lua   - action bar profiles   (BB.Bars)
-	  Keys.lua   - key binding profiles  (BB.Keys)
-	  UI.lua     - main window (/bnb)
-	  Slash.lua  - chat commands (/bnb bars, /bnb keys)
-
-	A future UI should only use the public API of BB.Bars / BB.Keys and listen
-	to callbacks via BB:RegisterCallback(event, func):
-	  "LOADED", "BARS_CHANGED", "KEYS_CHANGED"
+	Core: namespace, saved variables, callbacks, shared helpers.
+	The UI only uses BB.Bars / BB.Keys and listens to BB:RegisterCallback with
+	"LOADED", "BARS_CHANGED" and "KEYS_CHANGED".
 ]]
 local addonName, BB = ...
 _G.BarsAndBinds = BB
+
+BB.version = GetAddOnMetadata(addonName, "Version") or "1.0"
 
 local L = setmetatable(BB.locals or {}, {__index = function(_, key) return key end})
 BB.L = L
 
 local defaults = {
+	meta = {},               -- meta[profileId] = {char=, class=, date=}
 	bars = {
 		macro = true,        -- recreate missing macros on restore
 		checkCount = true,   -- check the item is in the bags before restoring it
@@ -61,22 +54,12 @@ end
 
 -- Helpers
 function BB:Print(msg)
-	DEFAULT_CHAT_FRAME:AddMessage("|cff33ff99BarsAndBinds|r: " .. msg)
+	DEFAULT_CHAT_FRAME:AddMessage(BB.UI.Color("Bars & Binds", BB.UI.C.gold) .. ": " .. msg)
 end
 
 -- Profile names are case insensitive
 function BB:NormalizeName(name)
 	return string.lower(strtrim(name or ""))
-end
-
--- Creation data stored inside every profile
-function BB:NewMeta()
-	return {
-		char = UnitName("player"),
-		realm = GetRealmName(),
-		class = BB.playerClass,
-		created = time(),
-	}
 end
 
 function BB.SortedKeys(tbl)
@@ -86,6 +69,54 @@ function BB.SortedKeys(tbl)
 	end
 	table.sort(list)
 	return list
+end
+
+-- Profile metadata (who saved it, with which class, and when)
+-- ids: "bars:<CLASS>:<name>"  /  "keys:<name>"
+function BB:ProfileId(kind, class, name)
+	if kind == "bars" then
+		return "bars:" .. tostring(class) .. ":" .. name
+	end
+	return "keys:" .. name
+end
+
+function BB:NewMeta()
+	return {
+		char = UnitName("player") .. "-" .. GetRealmName(),
+		class = self.playerClass,
+		date = time(),
+	}
+end
+
+function BB:GetMeta(id)
+	return self.db.meta[id]
+end
+
+function BB:SetMeta(id, meta)
+	self.db.meta[id] = meta
+end
+
+function BB:MoveMeta(oldId, newId)
+	self.db.meta[newId] = self.db.meta[oldId]
+	self.db.meta[oldId] = nil
+end
+
+-- Class name painted with its class color ("?" when unknown)
+function BB:FormatClass(class)
+	if not class then
+		return BB.UI.Color("?", BB.UI.C.dim)
+	end
+	local text = L[class]
+	local color = RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]
+	if color then
+		local function byte(v) return math.floor(v * 255 + 0.5) end
+		return string.format("|cff%02x%02x%02x%s|r", byte(color.r), byte(color.g), byte(color.b), text)
+	end
+	return text
+end
+
+function BB:FormatDate(timestamp, withTime)
+	return date(withTime and "%d/%m/%Y %H:%M" or "%d/%m/%Y", timestamp)
 end
 
 -- Init

@@ -1,0 +1,16 @@
+Bars & Binds - changes
+
+1.1
+- New look: flat dark style with a single palette (UI.C), own widgets (button,
+  check, edit box, list, scroll bar, window, dialogs) and no Blizzard templates.
+- Delete, rename, overwrite and import confirmations use the addon's own dialogs.
+- Restore options are in a titled box with a short note under each one.
+- Interface -> AddOns panel uses the same style; the addon name is light blue
+  in the addon list.
+- Lists show 8 rows (the window is taller to fit the options box).
+- Not tested in game yet.
+
+1.0
+- First version: action bar and key binding profiles in one addon, /bnb
+  commands, window with three tabs, profile info (character, class, date),
+  export / import, Interface -> AddOns panel.

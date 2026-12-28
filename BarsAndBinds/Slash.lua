@@ -79,7 +79,7 @@ local function barsCommand(msg)
 		for _, class in ipairs(classes) do
 			local names = Bars:GetProfileNames(class)
 			if #names > 0 then
-				say(string.format("|cff33ff99%s|r: %s", L[class], table.concat(names, ", ")))
+				say(string.format("%s: %s", BB:FormatClass(class), table.concat(names, ", ")))
 			end
 		end
 

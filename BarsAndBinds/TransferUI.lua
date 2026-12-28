@@ -1,143 +1,52 @@
 --[[
 	Export / Import tab and its two windows.
-	  - tab: every saved profile (bars + keys) with a checkbox
-	  - "Export selected" opens a window with ONE string holding all selected profiles
+	  - tab: every saved profile (bars of all classes + keys) with a check box
+	  - "Export selected" opens a window with ONE string holding all of them
 	  - "Import..." opens a window where you paste such a string
 ]]
 local addonName, BB = ...
-local L = BB.L
+local UI = BB.UI
+local C = UI.C
 
 local TransferUI = {}
 BB.TransferUI = TransferUI
 
-local ROWS = 9
-local ROW_HEIGHT = 20
+local ROWS, ROW_HEIGHT, LIST_WIDTH = UI.ROWS, UI.ROW_HEIGHT, UI.LIST_WIDTH
 
-local pendingImport
-
----------------------------------------------------------------------
--- Popup: confirm overwriting existing profiles
----------------------------------------------------------------------
-StaticPopupDialogs["BARSANDBINDS_IMPORT_OVERWRITE"] = {
-	text = "%d profile(s) in that text already exist and will be overwritten. Continue?",
-	button1 = YES,
-	button2 = NO,
-	OnAccept = function()
-		if pendingImport then
-			TransferUI:ApplyImport(pendingImport)
-		end
-	end,
-	OnCancel = function()
-		pendingImport = nil
-	end,
-	timeout = 0,
-	whileDead = 1,
-	hideOnEscape = 1,
+-- x is relative to the row, which starts with the check box
+local COLUMNS = {
+	{key = "kind",  title = "Type",      x = 28,  w = 34},
+	{key = "name",  title = "Profile",   x = 64,  w = 120, font = "normal", color = C.text},
+	{key = "class", title = "Class",     x = 188, w = 76},
+	{key = "char",  title = "Character", x = 268, w = 120},
+	{key = "date",  title = "Date",      x = 392, w = 88},
 }
 
 ---------------------------------------------------------------------
--- Text window (used by both export and import)
+-- Text window shared by export and import
 ---------------------------------------------------------------------
-local function createTextWindow(name, titleText)
-	local f = CreateFrame("Frame", name, UIParent)
-	f:SetWidth(480)
-	f:SetHeight(380)
-	f:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
-	f:SetFrameStrata("DIALOG")
-	f:SetToplevel(true)
-	f:SetClampedToScreen(true)
-	f:SetMovable(true)
-	f:EnableMouse(true)
-	f:RegisterForDrag("LeftButton")
-	f:SetScript("OnDragStart", function(self) self:StartMoving() end)
-	f:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
-	f:SetBackdrop({
-		bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
-		edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
-		tile = true, tileSize = 32, edgeSize = 32,
-		insets = {left = 11, right = 12, top = 12, bottom = 11},
-	})
-	f:Hide()
+local function createTextWindow(name, title)
+	local w = {}
+	w.frame = UI.Window(name, title, 480, 400)
 
-	local header = f:CreateTexture(nil, "ARTWORK")
-	header:SetTexture("Interface\\DialogFrame\\UI-DialogBox-Header")
-	header:SetWidth(256)
-	header:SetHeight(64)
-	header:SetPoint("TOP", f, "TOP", 0, 12)
+	-- Five lines fit; anything taller would be cut with "..."
+	w.info = UI.Text(w.frame, "small", C.dim)
+	w.info:SetPoint("TOPLEFT", w.frame, "TOPLEFT", 20, -42)
+	w.info:SetWidth(440)
+	w.info:SetHeight(70)
+	w.info:SetJustifyH("LEFT")
+	w.info:SetJustifyV("TOP")
 
-	local title = f:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-	title:SetPoint("TOP", header, "TOP", 0, -14)
-	title:SetText(titleText)
+	w.box = UI.TextBox(w.frame, 444, 190)
+	w.box:SetPoint("TOPLEFT", w.frame, "TOPLEFT", 18, -118)
+	w.edit, w.scroll = w.box.edit, w.box.scroll
 
-	local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
-	close:SetPoint("TOPRIGHT", f, "TOPRIGHT", -5, -5)
+	w.status = UI.Text(w.frame, "small", C.bad)
+	w.status:SetPoint("TOPLEFT", w.box, "BOTTOMLEFT", 2, -8)
+	w.status:SetWidth(440)
+	w.status:SetJustifyH("LEFT")
 
-	local info = f:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-	info:SetPoint("TOPLEFT", f, "TOPLEFT", 24, -34)
-	info:SetWidth(430)
-	info:SetHeight(48)
-	info:SetJustifyH("LEFT")
-	info:SetJustifyV("TOP")
-
-	local background = CreateFrame("Frame", nil, f)
-	background:SetPoint("TOPLEFT", f, "TOPLEFT", 18, -88)
-	background:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -18, 84)
-	background:SetBackdrop({
-		bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
-		edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-		tile = true, tileSize = 16, edgeSize = 16,
-		insets = {left = 4, right = 4, top = 4, bottom = 4},
-	})
-	background:SetBackdropColor(0, 0, 0, 0.7)
-
-	local scroll = CreateFrame("ScrollFrame", name .. "Scroll", f, "UIPanelScrollFrameTemplate")
-	scroll:SetPoint("TOPLEFT", background, "TOPLEFT", 6, -6)
-	scroll:SetPoint("BOTTOMRIGHT", background, "BOTTOMRIGHT", -28, 6)
-
-	local edit = CreateFrame("EditBox", nil, scroll)
-	edit:SetMultiLine(true)
-	edit:SetAutoFocus(false)
-	edit:SetFontObject(ChatFontNormal)
-	edit:SetWidth(404)
-	edit:SetHeight(200)
-	edit:SetMaxLetters(0)
-	scroll:SetScrollChild(edit)
-
-	edit:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
-	edit:SetScript("OnCursorChanged", function(self, x, y, w, h)
-		-- keep the cursor visible while typing / pasting
-		y = -y
-		local offset = scroll:GetVerticalScroll()
-		if y < offset then
-			scroll:SetVerticalScroll(y)
-		else
-			y = y + h - scroll:GetHeight()
-			if y > offset then scroll:SetVerticalScroll(y) end
-		end
-	end)
-
-	-- Clicking anywhere in the box focuses the text
-	background:EnableMouse(true)
-	background:SetScript("OnMouseDown", function() edit:SetFocus() end)
-
-	local status = f:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-	status:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 24, 56)
-	status:SetWidth(430)
-	status:SetJustifyH("LEFT")
-	status:SetTextColor(1, 0.25, 0.25)
-
-	table.insert(UISpecialFrames, name)
-
-	return {frame = f, info = info, edit = edit, scroll = scroll, status = status}
-end
-
-local function createButton(parent, text, width, onClick)
-	local button = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
-	button:SetWidth(width)
-	button:SetHeight(22)
-	button:SetText(text)
-	button:SetScript("OnClick", onClick)
-	return button
+	return w
 end
 
 ---------------------------------------------------------------------
@@ -149,28 +58,28 @@ function TransferUI:ShowExport(text, numBars, numKeys)
 		self.export = w
 
 		-- Read only: any edit puts the text back
-		w.edit:SetScript("OnTextChanged", function(self, userInput)
+		w.edit:SetScript("OnTextChanged", function(edit, userInput)
 			if userInput then
-				self:SetText(TransferUI.exportText or "")
-				self:HighlightText()
+				edit:SetText(TransferUI.exportText or "")
+				edit:HighlightText()
 			end
 			w.scroll:UpdateScrollChildRect()
 		end)
-		w.edit:SetScript("OnEditFocusGained", function(self) self:HighlightText() end)
+		w.edit:SetScript("OnEditFocusGained", function(edit) edit:HighlightText() end)
 
-		local selectAll = createButton(w.frame, "Select all", 120, function()
+		local selectAll = UI.Button(w.frame, "Select all", 120, function()
 			w.edit:SetFocus()
 			w.edit:HighlightText()
 		end)
-		selectAll:SetPoint("BOTTOMRIGHT", w.frame, "BOTTOM", -6, 24)
+		selectAll:SetPoint("BOTTOMRIGHT", w.frame, "BOTTOM", -6, 16)
 
-		local close = createButton(w.frame, "Close", 120, function() w.frame:Hide() end)
-		close:SetPoint("BOTTOMLEFT", w.frame, "BOTTOM", 6, 24)
+		local close = UI.Button(w.frame, "Close", 120, function() w.frame:Hide() end)
+		close:SetPoint("BOTTOMLEFT", w.frame, "BOTTOM", 6, 16)
 	end
 
 	local w = self.export
 	self.exportText = text
-	w.info:SetText(string.format("Exported %d action bar profile(s) and %d key binding profile(s) in a single text. Select all the text, copy it and save it. Use Import... later to add them back.", numBars, numKeys))
+	w.info:SetText(string.format("%d action bar profile(s) and %d key binding profile(s) in a single string. Press Ctrl+C to copy it, then paste it wherever you want to keep it.", numBars, numKeys))
 	w.status:SetText("")
 
 	w.frame:Show()
@@ -185,8 +94,6 @@ end
 ---------------------------------------------------------------------
 function TransferUI:ApplyImport(data)
 	local numBars, numKeys = BB.Transfer:Apply(data)
-	pendingImport = nil
-
 	BB:Print(string.format("Imported %d action bar profile(s) and %d key binding profile(s).", numBars, numKeys))
 
 	if self.import then
@@ -208,8 +115,9 @@ function TransferUI:DoImport()
 	w.status:SetText("")
 	local collisions = BB.Transfer:CountCollisions(data)
 	if collisions > 0 then
-		pendingImport = data
-		StaticPopup_Show("BARSANDBINDS_IMPORT_OVERWRITE", collisions)
+		UI.Confirm(string.format("%d profile(s) in that text already exist and will be overwritten. Continue?", collisions), function()
+			TransferUI:ApplyImport(data)
+		end)
 	else
 		self:ApplyImport(data)
 	end
@@ -227,11 +135,11 @@ function TransferUI:ShowImport()
 			w.status:SetText("")
 		end)
 
-		local import = createButton(w.frame, "Import", 120, function() TransferUI:DoImport() end)
-		import:SetPoint("BOTTOMRIGHT", w.frame, "BOTTOM", -6, 24)
+		local import = UI.Button(w.frame, "Import", 120, function() TransferUI:DoImport() end)
+		import:SetPoint("BOTTOMRIGHT", w.frame, "BOTTOM", -6, 16)
 
-		local cancel = createButton(w.frame, "Cancel", 120, function() w.frame:Hide() end)
-		cancel:SetPoint("BOTTOMLEFT", w.frame, "BOTTOM", 6, 24)
+		local cancel = UI.Button(w.frame, "Cancel", 120, function() w.frame:Hide() end)
+		cancel:SetPoint("BOTTOMLEFT", w.frame, "BOTTOM", 6, 16)
 	end
 
 	local w = self.import
@@ -245,67 +153,60 @@ end
 -- Tab content
 ---------------------------------------------------------------------
 function TransferUI:CreatePanel(parent)
-	local UI = BB.UI
-	local ROWS, ROW_HEIGHT = UI.ROWS, UI.ROW_HEIGHT
-	local LIST_WIDTH, ROW_WIDTH = UI.LIST_WIDTH, UI.ROW_WIDTH
-	local panel = {items = {}, selected = {}, rows = {}}
+	local panel = {items = {}, selected = {}}
 
 	local frame = CreateFrame("Frame", nil, parent)
-	frame:SetPoint("TOPLEFT", parent, "TOPLEFT", 20, -68)
-	frame:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", -20, 20)
+	frame:SetPoint("TOPLEFT", parent, "TOPLEFT", 20, -72)
+	frame:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", -20, 36)
 	panel.frame = frame
 
-	-- Header
-	local label = frame:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-	label:SetPoint("TOPLEFT", frame, "TOPLEFT", 4, 0)
+	local label = UI.Text(frame, "normal", C.text)
+	label:SetPoint("TOPLEFT", frame, "TOPLEFT", 2, 0)
 	label:SetText("Select the profiles to export")
 
-	-- Column headers (same geometry as the other tabs, plus the checkbox space and Type)
-	local headerFrame = CreateFrame("Frame", nil, frame)
-	headerFrame:SetPoint("TOPLEFT", frame, "TOPLEFT", 6, -20)
-	headerFrame:SetWidth(ROW_WIDTH)
-	headerFrame:SetHeight(14)
-	local head = UI.CreateColumns(headerFrame, "GameFontNormalSmall", "GameFontNormalSmall", 30, true)
-	head.type:SetText("Type")
-	head.name:SetText("Profile")
-	head.char:SetText("Character")
-	head.class:SetText("Class")
-	head.date:SetText("Date")
+	UI.CreateHeaders(frame, 1, -22, COLUMNS)
 
-	-- List
-	local list = CreateFrame("Frame", nil, frame)
-	list:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, -36)
-	list:SetWidth(LIST_WIDTH)
-	list:SetHeight(ROWS * ROW_HEIGHT + 12)
-	list:SetBackdrop({
-		bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
-		edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-		tile = true, tileSize = 16, edgeSize = 16,
-		insets = {left = 4, right = 4, top = 4, bottom = 4},
-	})
-	list:SetBackdropColor(0, 0, 0, 0.6)
-	list:EnableMouseWheel(true)
-
-	local scroll = CreateFrame("ScrollFrame", "BarsAndBindsXferScroll", list, "FauxScrollFrameTemplate")
-	scroll:SetPoint("TOPLEFT", list, "TOPLEFT", 6, -6)
-	scroll:SetPoint("BOTTOMRIGHT", list, "BOTTOMRIGHT", -28, 6)
-	panel.scroll = scroll
-
-	local empty = list:CreateFontString(nil, "ARTWORK", "GameFontDisable")
-	empty:SetPoint("CENTER", list, "CENTER", 0, 0)
-	empty:SetText("No profiles saved yet.")
-
-	local count = frame:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+	local count = UI.Text(frame, "small", C.dim)
 	local exportButton
 
 	local function updateButtons()
 		local n = 0
 		for _ in pairs(panel.selected) do n = n + 1 end
-		count:SetText(string.format("%d selected", n))
+		count:SetText(n .. " selected")
 		if n > 0 then exportButton:Enable() else exportButton:Disable() end
 	end
 
-	local function refresh()
+	local list = UI.List(frame, {
+		rows = ROWS, rowHeight = ROW_HEIGHT, width = LIST_WIDTH,
+		createRow = function(row)
+			-- The whole row is clickable; the check box is only the indicator
+			row.check = UI.Check(row, 14)
+			row.check:SetPoint("LEFT", row, "LEFT", 8, 0)
+			row.check:EnableMouse(false)
+
+			UI.CreateCells(row, COLUMNS)
+
+			row:SetScript("OnClick", function(self)
+				if self.item then
+					local id = self.item.id
+					panel.selected[id] = (not panel.selected[id]) and true or nil
+					self.check:SetChecked(panel.selected[id] and 1 or nil)
+					updateButtons()
+				end
+			end)
+			row:SetScript("OnEnter", UI.ShowItemTooltip)
+			row:SetScript("OnLeave", function() GameTooltip:Hide() end)
+		end,
+		updateRow = function(row, item)
+			UI.SetCells(row, item)
+			row.check:SetChecked(panel.selected[item.id] and 1 or nil)
+		end,
+	})
+	list:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, -38)
+	list.empty:SetText("No profiles saved yet.")
+	panel.list = list
+
+	panel.refresh = function()
 		panel.items = BB.Transfer:GetAvailable()
 
 		-- Forget selections of profiles that no longer exist
@@ -315,105 +216,25 @@ function TransferUI:CreatePanel(parent)
 			if not valid[id] then panel.selected[id] = nil end
 		end
 
-		FauxScrollFrame_Update(scroll, #panel.items, ROWS, ROW_HEIGHT)
-		local offset = FauxScrollFrame_GetOffset(scroll)
-
-		for i = 1, ROWS do
-			local row = panel.rows[i]
-			local item = panel.items[i + offset]
-			if item then
-				local meta = item.meta
-				local class = item.class or (meta and meta.class)
-
-				row.item = item
-				row.cols.type:SetText(item.kind == "bars" and "|cff33ff99Bars|r" or "|cff66ccffKeys|r")
-				row.cols.name:SetText(item.name)
-				row.cols.char:SetText((meta and meta.char) or "-")
-				row.cols.class:SetText(class and UI.ClassText(class) or "-")
-				row.cols.date:SetText(UI.FormatDate(meta))
-				row.check:SetChecked(panel.selected[item.id] and 1 or nil)
-				row:Show()
-			else
-				row.item = nil
-				row:Hide()
-			end
-		end
-
-		if #panel.items == 0 then empty:Show() else empty:Hide() end
+		list:SetData(panel.items)
 		updateButtons()
 	end
-	panel.refresh = refresh
 
-	scroll:SetScript("OnVerticalScroll", function(self, offset)
-		FauxScrollFrame_OnVerticalScroll(self, offset, ROW_HEIGHT, refresh)
-	end)
-
-	local function onWheel(_, delta)
-		local bar = _G[scroll:GetName() .. "ScrollBar"]
-		bar:SetValue(bar:GetValue() - delta * ROW_HEIGHT)
-	end
-	list:SetScript("OnMouseWheel", onWheel)
-
-	for i = 1, ROWS do
-		local row = CreateFrame("Button", nil, list)
-		row:SetWidth(ROW_WIDTH)
-		row:SetHeight(ROW_HEIGHT)
-		row:SetPoint("TOPLEFT", list, "TOPLEFT", 6, -6 - (i - 1) * ROW_HEIGHT)
-		row:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
-		row:EnableMouseWheel(true)
-		row:SetScript("OnMouseWheel", onWheel)
-
-		local check = CreateFrame("CheckButton", "BarsAndBindsXferCheck" .. i, row, "UICheckButtonTemplate")
-		check:SetWidth(22)
-		check:SetHeight(22)
-		check:SetPoint("LEFT", row, "LEFT", 2, 0)
-		check:EnableMouseWheel(true)
-		check:SetScript("OnMouseWheel", onWheel)
-		row.check = check
-
-		row.cols = UI.CreateColumns(row, "GameFontHighlight", "GameFontHighlightSmall", 30, true)
-		row.cols.date:SetTextColor(0.6, 0.6, 0.6)
-
-		-- Clicking the checkbox or anywhere on the row toggles the profile
-		check:SetScript("OnClick", function(self)
-			if row.item then
-				panel.selected[row.item.id] = self:GetChecked() and true or nil
-				updateButtons()
-			end
-		end)
-		row:SetScript("OnClick", function(self)
-			if self.item then
-				local on = not panel.selected[self.item.id]
-				panel.selected[self.item.id] = on or nil
-				self.check:SetChecked(on and 1 or nil)
-				updateButtons()
-			end
-		end)
-
-		panel.rows[i] = row
-	end
-
-	-- Select all / none
-	local half = math.floor((LIST_WIDTH - 6) / 3)
-
-	local selectAll = createButton(frame, "Select all", half, function()
+	local selectAll = UI.Button(frame, "Select all", 105, function()
 		for _, item in ipairs(panel.items) do panel.selected[item.id] = true end
-		refresh()
+		panel.refresh()
 	end)
-	selectAll:SetPoint("TOPLEFT", list, "BOTTOMLEFT", 0, -10)
+	selectAll:SetPoint("TOPLEFT", list, "BOTTOMLEFT", 0, -12)
 
-	local selectNone = createButton(frame, "Select none", half, function()
+	local selectNone = UI.Button(frame, "Select none", 105, function()
 		for id in pairs(panel.selected) do panel.selected[id] = nil end
-		refresh()
+		panel.refresh()
 	end)
-	selectNone:SetPoint("LEFT", selectAll, "RIGHT", 3, 0)
+	selectNone:SetPoint("LEFT", selectAll, "RIGHT", 6, 0)
 
 	count:SetPoint("LEFT", selectNone, "RIGHT", 12, 0)
 
-	-- Export / Import (together they fill the width of the list)
-	local wide = math.floor((LIST_WIDTH - 6) / 2)
-
-	exportButton = createButton(frame, "Export selected", wide, function()
+	exportButton = UI.Button(frame, "Export selected", 165, function()
 		local chosen = {}
 		for _, item in ipairs(panel.items) do
 			if panel.selected[item.id] then table.insert(chosen, item) end
@@ -425,16 +246,11 @@ function TransferUI:CreatePanel(parent)
 	end)
 	exportButton:SetPoint("TOPLEFT", selectAll, "BOTTOMLEFT", 0, -10)
 
-	local importButton = createButton(frame, "Import...", wide, function()
-		TransferUI:ShowImport()
-	end)
-	importButton:SetPoint("LEFT", exportButton, "RIGHT", 6, 0)
+	local importButton = UI.Button(frame, "Import...", 165, function() TransferUI:ShowImport() end)
+	importButton:SetPoint("LEFT", exportButton, "RIGHT", 10, 0)
 
-	local hint = frame:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-	hint:SetPoint("TOPLEFT", exportButton, "BOTTOMLEFT", 2, -14)
-	hint:SetWidth(LIST_WIDTH - 8)
-	hint:SetJustifyH("LEFT")
-	hint:SetText("|cffffd100Export selected|r: turns the checked profiles into one text.\n|cffffd100Import...|r: adds the profiles from a text you paste.")
+	local note = UI.Note(frame, "All the selected profiles go into one single text. Importing that text adds every profile inside it; profiles with the same name are replaced after asking you first.", LIST_WIDTH)
+	note:SetPoint("TOPLEFT", exportButton, "BOTTOMLEFT", 0, -16)
 
 	return panel
 end

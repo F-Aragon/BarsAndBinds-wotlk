@@ -157,42 +157,12 @@ end
 ---------------------------------------------------------------------
 -- Listing
 ---------------------------------------------------------------------
--- Every saved profile: {id, kind = "bars"|"keys", class, name, meta, label}
+-- Every saved profile (bars of all classes + keys), see Bars:GetProfiles()
 function Transfer:GetAvailable()
-	local items = {}
-
-	local classes = BB.SortedKeys(BB.db.bars.sets)
-	-- Your own class first
-	for i, class in ipairs(classes) do
-		if class == BB.playerClass then
-			table.remove(classes, i)
-			table.insert(classes, 1, class)
-			break
-		end
+	local items = BB.Bars:GetProfiles()
+	for _, item in ipairs(BB.Keys:GetProfiles()) do
+		table.insert(items, item)
 	end
-
-	for _, class in ipairs(classes) do
-		for _, name in ipairs(BB.SortedKeys(BB.db.bars.sets[class])) do
-			local set = BB.db.bars.sets[class][name]
-			table.insert(items, {
-				id = "bars:" .. class .. ":" .. name,
-				kind = "bars", class = class, name = name,
-				meta = type(set) == "table" and set.meta or nil,
-				label = string.format("|cff33ff99Bars|r (%s): %s", L[class], name),
-			})
-		end
-	end
-
-	for _, name in ipairs(BB.SortedKeys(BB.db.keys.sets)) do
-		local list = BB.db.keys.sets[name]
-		table.insert(items, {
-			id = "keys:" .. name,
-			kind = "keys", name = name,
-			meta = type(list) == "table" and list.meta or nil,
-			label = string.format("|cff66ccffKeys|r: %s", name),
-		})
-	end
-
 	return items
 end
 
@@ -201,10 +171,12 @@ end
 ---------------------------------------------------------------------
 -- items: entries from GetAvailable(). Returns text, numBars, numKeys
 function Transfer:Export(items)
-	local payload = {v = 1, bars = {}, keys = {}}
+	local payload = {v = 1, bars = {}, keys = {}, meta = {}}
 	local numBars, numKeys = 0, 0
 
 	for _, item in ipairs(items) do
+		local added = false
+
 		if item.kind == "bars" then
 			local classSets = BB.db.bars.sets[item.class]
 			local set = classSets and classSets[item.name]
@@ -212,13 +184,20 @@ function Transfer:Export(items)
 				payload.bars[item.class] = payload.bars[item.class] or {}
 				payload.bars[item.class][item.name] = set
 				numBars = numBars + 1
+				added = true
 			end
 		elseif item.kind == "keys" then
 			local list = BB.db.keys.sets[item.name]
 			if list then
 				payload.keys[item.name] = list
 				numKeys = numKeys + 1
+				added = true
 			end
+		end
+
+		local meta = added and BB:GetMeta(item.id)
+		if meta then
+			payload.meta[item.id] = {char = meta.char, class = meta.class, date = meta.date}
 		end
 	end
 
@@ -253,10 +232,6 @@ local function cleanEntry(entry)
 	end
 	if clean.id == nil then return nil end
 
-	if type(entry.spellID) == "number" and entry.spellID >= 1 and entry.spellID < 10000000 then
-		clean.spellID = math.floor(entry.spellID)
-	end
-
 	clean.name = cleanString(entry.name, 200)
 	clean.rank = cleanString(entry.rank, 100)
 	clean.subType = cleanString(entry.subType, 50)
@@ -270,23 +245,6 @@ local function cleanEntry(entry)
 	return clean
 end
 
-local function cleanMeta(meta)
-	if type(meta) ~= "table" then return nil end
-
-	local clean = {
-		char = cleanString(meta.char, 50),
-		realm = cleanString(meta.realm, 50),
-		class = cleanString(meta.class, 20),
-	}
-	if clean.class and not string.match(clean.class, "^%u+$") then
-		clean.class = nil
-	end
-	if type(meta.created) == "number" and meta.created > 0 and meta.created < 4102444800 then
-		clean.created = math.floor(meta.created)
-	end
-	return clean
-end
-
 local function cleanSet(set)
 	if type(set) ~= "table" then return nil end
 
@@ -297,7 +255,6 @@ local function cleanSet(set)
 			if cleanOne then clean[slot] = cleanOne end
 		end
 	end
-	clean.meta = cleanMeta(set.meta)
 	return clean
 end
 
@@ -317,7 +274,6 @@ local function cleanKeys(list)
 			end
 		end
 	end
-	clean.meta = cleanMeta(list.meta)
 	return clean
 end
 
@@ -326,6 +282,25 @@ local function cleanName(name)
 	name = BB:NormalizeName(string.sub(name, 1, MAX_NAME))
 	if name == "" then return nil end
 	return name
+end
+
+-- Optional info about who saved a profile and when
+local function cleanMeta(meta)
+	if type(meta) ~= "table" then return nil end
+
+	local clean = {}
+	clean.char = cleanString(meta.char, 80)
+	if type(meta.class) == "string" and #meta.class <= 20 and string.match(meta.class, "^%u+$") then
+		clean.class = meta.class
+	end
+	if type(meta.date) == "number" and meta.date > 0 and meta.date < 4102444800 then
+		clean.date = meta.date
+	end
+
+	if clean.char or clean.class or clean.date then
+		return clean
+	end
+	return nil
 end
 
 local ERR_FORMAT = "That text is not a Bars & Binds export string."
@@ -358,7 +333,8 @@ function Transfer:Parse(text)
 		return nil, ERR_UNREADABLE
 	end
 
-	local data = {bars = {}, keys = {}, numBars = 0, numKeys = 0}
+	local data = {bars = {}, keys = {}, meta = {}, numBars = 0, numKeys = 0}
+	local metaIn = type(payload.meta) == "table" and payload.meta or {}
 
 	if type(payload.bars) == "table" then
 		for class, sets in pairs(payload.bars) do
@@ -369,6 +345,7 @@ function Transfer:Parse(text)
 						data.bars[class] = data.bars[class] or {}
 						if not data.bars[class][key] then data.numBars = data.numBars + 1 end
 						data.bars[class][key] = cleanProfile
+						data.meta[BB:ProfileId("bars", class, key)] = cleanMeta(metaIn[BB:ProfileId("bars", class, name)])
 					end
 				end
 			end
@@ -381,6 +358,7 @@ function Transfer:Parse(text)
 			if cleanProfile and key then
 				if not data.keys[key] then data.numKeys = data.numKeys + 1 end
 				data.keys[key] = cleanProfile
+				data.meta[BB:ProfileId("keys", nil, key)] = cleanMeta(metaIn[BB:ProfileId("keys", nil, name)])
 			end
 		end
 	end
@@ -420,11 +398,15 @@ function Transfer:Apply(data)
 		BB.db.bars.sets[class] = BB.db.bars.sets[class] or {}
 		for name, set in pairs(sets) do
 			BB.db.bars.sets[class][name] = set
+			local id = BB:ProfileId("bars", class, name)
+			BB:SetMeta(id, data.meta[id])
 		end
 	end
 
 	for name, list in pairs(data.keys) do
 		BB.db.keys.sets[name] = list
+		local id = BB:ProfileId("keys", nil, name)
+		BB:SetMeta(id, data.meta[id])
 	end
 
 	BB:Fire("BARS_CHANGED")

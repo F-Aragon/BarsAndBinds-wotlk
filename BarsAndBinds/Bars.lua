@@ -1,9 +1,8 @@
 --[[
-	Action bar profiles (from Action Bar Saver by Shadowed).
-
+	Action bar profiles.
 	Storage: db.bars.sets[CLASS][profile][slot] = {
 		type = "spell"|"item"|"macro"|"companion"|"equipmentset",
-		id, name, rank, spellID, icon, body, subType
+		id, name, rank, icon, body, subType
 	}
 ]]
 local addonName, BB = ...
@@ -23,7 +22,6 @@ local errors = {}
 Bars.errors = errors
 
 local spellCache, macroCache, macroNameCache = {}, {}, {}
-local spellIDCache = {}   -- spell id -> spellbook index
 local iconCache
 
 local function skipSlot(slot)
@@ -44,22 +42,18 @@ function Bars:GetProfileNames(class)
 	return BB.SortedKeys(self:GetSets(class))
 end
 
-function Bars:GetMeta(name, class)
-	local set = self:GetSets(class)[name]
-	return set and set.meta
+function Bars:GetOptions()
+	return BB.db.bars
 end
 
--- Unique id of a profile inside the UI list (the same name can exist in two classes)
-function Bars:GetId(name, class)
-	return (class or BB.playerClass) .. ":" .. name
+function Bars:HasProfile(name, class)
+	return self:GetSets(class)[name] ~= nil
 end
 
--- Every saved profile of every class, your own class first.
--- Returns { {id, name, class, meta}, ... }
-function Bars:GetEntries()
-	local entries = {}
+-- Every saved profile of every class (your own class first).
+-- Entries: {id, kind, name, class, meta, restorable}
+function Bars:GetProfiles()
 	local classes = BB.SortedKeys(BB.db.bars.sets)
-
 	for i, class in ipairs(classes) do
 		if class == BB.playerClass then
 			table.remove(classes, i)
@@ -68,28 +62,18 @@ function Bars:GetEntries()
 		end
 	end
 
+	local list = {}
 	for _, class in ipairs(classes) do
-		local sets = BB.db.bars.sets[class]
-		for _, name in ipairs(BB.SortedKeys(sets)) do
-			local set = sets[name]
-			table.insert(entries, {
-				id = self:GetId(name, class),
-				name = name,
-				class = class,
-				meta = type(set) == "table" and set.meta or nil,
+		for _, name in ipairs(BB.SortedKeys(BB.db.bars.sets[class])) do
+			local id = BB:ProfileId("bars", class, name)
+			table.insert(list, {
+				id = id, kind = "bars", name = name, class = class,
+				meta = BB:GetMeta(id),
+				restorable = (class == BB.playerClass),
 			})
 		end
 	end
-
-	return entries
-end
-
-function Bars:GetOptions()
-	return BB.db.bars
-end
-
-function Bars:HasProfile(name, class)
-	return self:GetSets(class)[name] ~= nil
+	return list
 end
 
 ---------------------------------------------------------------------
@@ -112,14 +96,7 @@ function Bars:Save(name)
 				elseif type == "spell" and id > 0 then
 					local spell, rank = GetSpellName(id, BOOKTYPE_SPELL)
 					if spell then
-						-- The spell id is the same in every client language (the name is not)
-						local link = GetSpellLink(id, BOOKTYPE_SPELL)
-						local spellID = link and tonumber(string.match(link, "spell:(%d+)"))
-						set[slot] = {
-							type = type, id = id, name = spell,
-							rank = (rank ~= "" and rank) or nil,
-							spellID = spellID,
-						}
+						set[slot] = {type = type, id = id, name = spell, rank = (rank ~= "" and rank) or nil}
 					end
 				elseif type == "macro" then
 					local macroName, icon, body = GetMacroInfo(id)
@@ -131,8 +108,8 @@ function Bars:Save(name)
 		end
 	end
 
-	set.meta = BB:NewMeta()
 	self:GetSets()[name] = set
+	BB:SetMeta(BB:ProfileId("bars", BB.playerClass, name), BB:NewMeta())
 	BB:Print(string.format(L["Saved profile %s!"], name))
 	BB:Fire("BARS_CHANGED")
 	return true
@@ -165,7 +142,6 @@ end
 
 local function cacheSpells()
 	table.wipe(spellCache)
-	table.wipe(spellIDCache)
 
 	for book = 1, MAX_SKILLLINE_TABS do
 		local _, _, offset, numSpells = GetSpellTabInfo(book)
@@ -175,9 +151,6 @@ local function cacheSpells()
 			if spell then
 				-- Later entries are higher ranks, so this keeps the max rank
 				spellCache[spell] = index
-				local link = GetSpellLink(index, BOOKTYPE_SPELL)
-				local spellID = link and tonumber(string.match(link, "spell:(%d+)"))
-				if spellID then spellIDCache[spellID] = index end
 				spellCache[string.lower(spell)] = index
 				if rank and rank ~= "" then
 					spellCache[spell .. rank] = index
@@ -236,33 +209,13 @@ end
 ---------------------------------------------------------------------
 -- Restore
 ---------------------------------------------------------------------
-function Bars:RestoreSpell(slot, name, rank, spellID, tried)
+function Bars:RestoreSpell(slot, name, rank, tried)
 	local opts = BB.db.bars
-	local index
 
-	-- 1) By spell id: works even if the profile was saved in another client language
-	local byID = spellID and spellIDCache[spellID]
-	if byID then
-		if opts.restoreRank then
-			-- Use the local name of that spell to find its highest known rank
-			local localName = GetSpellName(byID, BOOKTYPE_SPELL)
-			index = (localName and spellCache[localName]) or byID
-		else
-			index = byID
-		end
-	end
-
-	-- 2) By name (profiles saved before spell ids were stored, or spell not found by id)
-	if not index then
-		if (opts.restoreRank or not rank) and spellCache[name] then
-			index = spellCache[name]
-		elseif rank and spellCache[name .. rank] then
-			index = spellCache[name .. rank]
-		end
-	end
-
-	if index then
-		PickupSpell(index, BOOKTYPE_SPELL)
+	if (opts.restoreRank or not rank) and spellCache[name] then
+		PickupSpell(spellCache[name], BOOKTYPE_SPELL)
+	elseif rank and spellCache[name .. rank] then
+		PickupSpell(spellCache[name .. rank], BOOKTYPE_SPELL)
 	end
 
 	if GetCursorInfo() == "spell" then
@@ -279,7 +232,7 @@ function Bars:RestoreSpell(slot, name, rank, spellID, tried)
 		local alt
 		if lower == spell then alt = linked elseif lower == linked then alt = spell end
 		if alt and not tried[alt] and spellCache[alt] then
-			return self:RestoreSpell(slot, alt, nil, nil, tried)
+			return self:RestoreSpell(slot, alt, nil, tried)
 		end
 	end
 
@@ -292,7 +245,7 @@ function Bars:RestoreAction(slot, entry)
 	local type = entry.type
 
 	if type == "spell" then
-		return self:RestoreSpell(slot, entry.name, entry.rank, entry.spellID)
+		return self:RestoreSpell(slot, entry.name, entry.rank)
 
 	elseif type == "equipmentset" then
 		local index = -1
@@ -407,6 +360,7 @@ end
 -- Delete / rename / options
 ---------------------------------------------------------------------
 function Bars:Delete(name, class)
+	class = class or BB.playerClass
 	local sets = self:GetSets(class)
 	if not sets[name] then
 		BB:Print(string.format(L["No profile with the name \"%s\" exists."], name))
@@ -414,12 +368,14 @@ function Bars:Delete(name, class)
 	end
 
 	sets[name] = nil
+	BB:SetMeta(BB:ProfileId("bars", class, name), nil)
 	BB:Print(string.format(L["Deleted saved profile %s."], name))
 	BB:Fire("BARS_CHANGED")
 	return true
 end
 
 function Bars:Rename(old, new, class)
+	class = class or BB.playerClass
 	local sets = self:GetSets(class)
 
 	if new == old then
@@ -427,12 +383,13 @@ function Bars:Rename(old, new, class)
 	elseif new == "" then
 		BB:Print(string.format(L["No name specified to rename \"%s\" to."], old))
 	elseif sets[new] then
-		BB:Print(string.format(L["Cannot rename \"%s\" to \"%s\" a profile already exists for %s."], old, new, L[class or BB.playerClass]))
+		BB:Print(string.format(L["Cannot rename \"%s\" to \"%s\" a profile already exists for %s."], old, new, L[class]))
 	elseif not sets[old] then
 		BB:Print(string.format(L["No profile with the name \"%s\" exists."], old))
 	else
 		sets[new] = sets[old]
 		sets[old] = nil
+		BB:MoveMeta(BB:ProfileId("bars", class, old), BB:ProfileId("bars", class, new))
 		BB:Print(string.format(L["Renamed \"%s\" to \"%s\""], old, new))
 		BB:Fire("BARS_CHANGED")
 		return true

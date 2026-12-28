@@ -1,8 +1,7 @@
 --[[
-	Key binding profiles (from Key Bindings Profiler by zimeng).
-
+	Key binding profiles.
 	Storage: db.keys.sets[profile] = { {command = "", key1 = "", key2 = ""}, ... }
-	Profiles are account wide.
+	They are shared by every character of the account.
 ]]
 local addonName, BB = ...
 local L = BB.L
@@ -18,30 +17,25 @@ function Keys:GetProfileNames()
 	return BB.SortedKeys(self:GetSets())
 end
 
-function Keys:GetMeta(name)
-	local list = self:GetSets()[name]
-	return list and list.meta
+function Keys:HasProfile(name)
+	return self:GetSets()[name] ~= nil
 end
 
-function Keys:GetId(name)
-	return name
-end
-
--- Returns { {id, name, meta}, ... }  (key profiles have no class restriction)
-function Keys:GetEntries()
-	local entries = {}
-	local sets = self:GetSets()
-
-	for _, name in ipairs(BB.SortedKeys(sets)) do
-		local list = sets[name]
-		table.insert(entries, {
-			id = name,
-			name = name,
-			meta = type(list) == "table" and list.meta or nil,
+-- Entries: {id, kind, name, class, meta, restorable}
+-- (class comes from the character that saved the profile, when known)
+function Keys:GetProfiles()
+	local list = {}
+	for _, name in ipairs(self:GetProfileNames()) do
+		local id = BB:ProfileId("keys", nil, name)
+		local meta = BB:GetMeta(id)
+		table.insert(list, {
+			id = id, kind = "keys", name = name,
+			class = meta and meta.class,
+			meta = meta,
+			restorable = true,
 		})
 	end
-
-	return entries
+	return list
 end
 
 function Keys:Save(name)
@@ -54,8 +48,8 @@ function Keys:Save(name)
 		end
 	end
 
-	list.meta = BB:NewMeta()
 	self:GetSets()[name] = list
+	BB:SetMeta(BB:ProfileId("keys", nil, name), BB:NewMeta())
 	SaveBindings(GetCurrentBindingSet())
 
 	BB:Print(string.format(L["Saved key binding profile %s!"], name))
@@ -100,6 +94,7 @@ function Keys:Delete(name)
 	end
 
 	sets[name] = nil
+	BB:SetMeta(BB:ProfileId("keys", nil, name), nil)
 	BB:Print(string.format(L["Deleted key binding profile %s."], name))
 	BB:Fire("KEYS_CHANGED")
 	return true
@@ -117,6 +112,7 @@ function Keys:Rename(old, new)
 	else
 		sets[new] = sets[old]
 		sets[old] = nil
+		BB:MoveMeta(BB:ProfileId("keys", nil, old), BB:ProfileId("keys", nil, new))
 		BB:Print(string.format(L["Renamed \"%s\" to \"%s\""], old, new))
 		BB:Fire("KEYS_CHANGED")
 		return true
@@ -126,6 +122,13 @@ end
 
 function Keys:Clear()
 	table.wipe(self:GetSets())
+
+	for id in pairs(BB.db.meta) do
+		if string.sub(id, 1, 5) == "keys:" then
+			BB.db.meta[id] = nil
+		end
+	end
+
 	BB:Print(L["Saved key bindings on this account are cleared."])
 	BB:Fire("KEYS_CHANGED")
 end
