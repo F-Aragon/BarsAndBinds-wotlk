@@ -2,7 +2,7 @@
 ## Title: |cff3FC7EBBars & Binds|r
 ## Notes: Save and restore action bar and key binding profiles
 ## Author: Chupanki (based on Action Bar Saver 2 by Shadowed and Key Bindings Profiler by zimeng)
-## Version: 1.1
+## Version: 1.1.4
 ## SavedVariables: BarsAndBindsDB
 
 localization.enUS.lua

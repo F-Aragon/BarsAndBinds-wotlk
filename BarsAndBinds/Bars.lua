@@ -163,45 +163,73 @@ end
 ---------------------------------------------------------------------
 -- Macros
 ---------------------------------------------------------------------
-function Bars:FindMacro(entry)
-	if macroCache[entry.id] == entry.body then
-		return entry.id
-	end
-
-	for id, body in pairs(macroCache) do
-		if body == entry.body then
-			return id
+-- Lowest index first so the result never depends on table order
+-- A macro with the same body but another name is only taken when no other
+-- saved button owns that name; otherwise twin macros would collapse into one.
+function Bars:FindMacro(entry, set)
+	local function claimed(name)
+		for _, other in pairs(set or {}) do
+			if other ~= entry and other.type == "macro" and other.name == name then
+				return true
+			end
 		end
 	end
 
-	return macroNameCache[entry.name]
+	if entry.body and macroCache[entry.id] == entry.body then
+		local name = GetMacroInfo(entry.id)
+		if not entry.name or name == entry.name then
+			return entry.id
+		end
+	end
+
+	local bodyMatch
+	for i = 1, MAX_MACROS do
+		local body = macroCache[i]
+		if body and entry.body and body == entry.body then
+			if GetMacroInfo(i) == entry.name then
+				return i
+			end
+			if not bodyMatch and not claimed(GetMacroInfo(i)) then
+				bodyMatch = i
+			end
+		end
+	end
+
+	return bodyMatch or macroNameCache[entry.name]
 end
 
 function Bars:RestoreMacros(set)
-	local perCharacter = true
-
-	for _, entry in pairs(set) do
-		if entry.type == "macro" and not self:FindMacro(entry) then
+	for slot = 1, MAX_ACTION_BUTTONS do
+		local entry = set[slot]
+		if entry and entry.type == "macro" and not self:FindMacro(entry, set) then
 			local globalNum, charNum = GetNumMacros()
 			if globalNum >= MAX_GLOBAL_MACROS and charNum >= MAX_CHAR_MACROS then
-				table.insert(errors, L["Unable to restore macros, you already have 18 global and 18 per character ones created."])
+				table.insert(errors, L["Unable to restore macros, you already have 36 global and 18 per character ones created."])
 				break
-			elseif charNum >= MAX_CHAR_MACROS then
-				perCharacter = false
 			end
 
 			-- CreateMacro wants the icon index, not the path
 			if not iconCache then
 				iconCache = {}
 				for i = 1, GetNumMacroIcons() do
-					iconCache[(GetMacroIconInfo(i))] = i
+					local icon = GetMacroIconInfo(i)
+					if icon then
+						iconCache[string.lower(icon)] = i
+					end
 				end
 			end
 
 			-- A macro without a name must use a space or it won't be saved
 			local name = (entry.name and entry.name ~= "") and entry.name or " "
-			CreateMacro(name, iconCache[entry.icon] or 1, entry.body, nil, perCharacter)
+			local icon = entry.icon and iconCache[string.lower(entry.icon)] or 1
+			local perCharacter = charNum < MAX_CHAR_MACROS
+			-- 3.3.5 takes perCharacter as the 4th argument; a 5th one is ignored
+			CreateMacro(name, icon, entry.body or "", perCharacter)
 			cacheMacros()
+
+			if not self:FindMacro(entry, set) then
+				table.insert(errors, string.format(L["Unable to create macro \"%s\" for slot #%d."], name, slot))
+			end
 		end
 	end
 end
@@ -241,7 +269,7 @@ function Bars:RestoreSpell(slot, name, rank, tried)
 	return false
 end
 
-function Bars:RestoreAction(slot, entry)
+function Bars:RestoreAction(slot, entry, set)
 	local type = entry.type
 
 	if type == "spell" then
@@ -284,12 +312,12 @@ function Bars:RestoreAction(slot, entry)
 		end
 
 	elseif type == "macro" then
-		local macroID = self:FindMacro(entry)
+		local macroID = self:FindMacro(entry, set)
 		if macroID then
 			PickupMacro(macroID)
 		end
 		if not macroID or GetCursorInfo() ~= "macro" then
-			table.insert(errors, string.format(L["Unable to restore macro id #%d to slot #%d, it appears to have been deleted."], entry.id, slot))
+			table.insert(errors, string.format(L["Unable to restore macro \"%s\" to slot #%d, it appears to have been deleted."], entry.name or entry.id, slot))
 			ClearCursor()
 			return false
 		end
@@ -322,38 +350,80 @@ function Bars:Restore(name, class)
 	cacheSpells()
 	cacheMacros()
 
-	if BB.db.bars.macro then
-		self:RestoreMacros(set)
-	end
+	-- A Lua error here must not leave the sound muted or fail without a word
+	local ok, err = pcall(function()
+		if BB.db.bars.macro then
+			self:RestoreMacros(set)
+		end
 
-	ClearCursor()
+		ClearCursor()
+	end)
+	if not ok then
+		table.insert(errors, "Macros: " .. tostring(err))
+	end
 
 	-- Mute sounds while picking things up / placing them
 	local soundToggle = GetCVar("Sound_EnableAllSound")
 	SetCVar("Sound_EnableAllSound", 0)
 
-	for slot = 1, MAX_ACTION_BUTTONS do
-		if not skipSlot(slot) then
-			local type, id = GetActionInfo(slot)
-			if id or type then
-				PickupAction(slot)
-				ClearCursor()
-			end
+	ok, err = pcall(function()
+		for slot = 1, MAX_ACTION_BUTTONS do
+			if not skipSlot(slot) then
+				local type, id = GetActionInfo(slot)
+				if id or type then
+					PickupAction(slot)
+					ClearCursor()
+				end
 
-			if set[slot] then
-				self:RestoreAction(slot, set[slot])
+				if set[slot] then
+					self:RestoreAction(slot, set[slot], set)
+				end
 			end
 		end
-	end
+	end)
 
 	SetCVar("Sound_EnableAllSound", soundToggle)
+	ClearCursor()
+	if not ok then
+		table.insert(errors, "Buttons: " .. tostring(err))
+	end
 
 	if #errors == 0 then
 		BB:Print(string.format(L["Restored profile %s!"], name))
 	else
-		BB:Print(string.format(L["Restored profile %s, failed to restore %d buttons type /bnb bars errors for more information."], name, #errors))
+		BB:Print(string.format(L["Restored profile %s, failed to restore %d buttons."], name, #errors))
+		self:PrintErrors()
 	end
 	return true, #errors
+end
+
+---------------------------------------------------------------------
+-- Errors
+---------------------------------------------------------------------
+-- Turns "Unable to restore item "X" to slot #5, reason." into a colored line
+local function formatError(text)
+	local C, color = BB.UI.C, BB.UI.Color
+	local kind, name, slot, reason = string.match(text, '^Unable to restore (%a[%a ]-) "(.-)" to slot #(%d+), (.+)$')
+	if kind then
+		reason = string.gsub(reason, "%.$", "")
+		reason = string.upper(string.sub(reason, 1, 1)) .. string.sub(reason, 2)
+		return string.format("  %s %s %s: %s",
+			color("[" .. kind .. "]", C.bad), color(name, C.gold),
+			color("slot #" .. slot, C.dim), reason)
+	end
+	return "  " .. color(text, C.bad)
+end
+
+function Bars:PrintErrors()
+	if #errors == 0 then
+		BB:Print(L["No errors found!"])
+		return
+	end
+
+	BB:Print(BB.UI.Color(string.format(L["Errors found: %d"], #errors), BB.UI.C.bad))
+	for _, text in ipairs(errors) do
+		DEFAULT_CHAT_FRAME:AddMessage(formatError(text))
+	end
 end
 
 ---------------------------------------------------------------------

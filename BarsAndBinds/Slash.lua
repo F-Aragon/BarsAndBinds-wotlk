@@ -65,14 +65,7 @@ local function barsCommand(msg)
 		Bars:Link(strtrim(first or ""), strtrim(second or ""))
 
 	elseif cmd == "errors" then
-		if #Bars.errors == 0 then
-			BB:Print(L["No errors found!"])
-		else
-			BB:Print(string.format(L["Errors found: %d"], #Bars.errors))
-			for _, text in ipairs(Bars.errors) do
-				say(text)
-			end
-		end
+		Bars:PrintErrors()
 
 	elseif cmd == "list" then
 		local classes = BB.SortedKeys(BB.db.bars.sets)

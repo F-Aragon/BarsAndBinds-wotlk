@@ -1,5 +1,36 @@
 Bars & Binds - changes
 
+1.1.4
+- Restore: the failed buttons are now listed in the chat right after the
+  summary, no need to run /bnb bars errors.
+- Errors are easier to read: colored type tag, item/macro name in gold,
+  slot number dimmed and the reason in plain words. /bnb bars errors uses the
+  same format.
+- Not tested in game yet.
+
+1.1.3
+- Macros: fixed recreating missing macros. CreateMacro was called with
+  perCharacter in the wrong argument, so the game always tried to make a
+  global macro and failed with "already have 36 macros".
+- Not tested in game yet.
+
+1.1.2
+- Restore: a Lua error while restoring no longer stops silently or leaves the
+  sound muted; it is added to /bnb bars errors and the chat summary is shown.
+- Not tested in game yet.
+
+1.1.1
+- Macros: twin macros (same text, different name) no longer collapse into one
+  button when restoring; each button gets the macro with its own name.
+- Macros: restoring picks the same macro every time (lowest index first)
+  instead of depending on table order.
+- Macros: a macro that could not be created (no room, or the game refused it)
+  is now reported in /bnb bars errors instead of failing silently.
+- Macros: icons are matched ignoring case, so recreated macros keep their icon.
+- Macros: the per-character/global choice is decided for each macro; the
+  "no room" message now says 36 global (it said 18).
+- Not tested in game yet.
+
 1.1
 - New look: flat dark style with a single palette (UI.C), own widgets (button,
   check, edit box, list, scroll bar, window, dialogs) and no Blizzard templates.
